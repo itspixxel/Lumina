@@ -48,7 +48,9 @@ public sealed class KeyboardHook : IDisposable
 
     public void Start()
     {
-        _thread = new Thread(Run) { IsBackground = true, Name = "Lumina.KeyboardHook" };
+        // Highest priority: Windows silently drops a low-level hook that's ever too slow to answer, which can
+        // happen under heavy load (a game plus frame generation) if this thread has to wait its turn.
+        _thread = new Thread(Run) { IsBackground = true, Name = "Lumina.KeyboardHook", Priority = ThreadPriority.Highest };
         _thread.Start();
     }
 

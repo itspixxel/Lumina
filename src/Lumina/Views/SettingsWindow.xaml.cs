@@ -41,6 +41,12 @@ public partial class SettingsWindow : ChromeWindow
         JpegQuality.Value = _s.JpegQuality;
         StartWithWindows.IsChecked = _s.StartWithWindows;
         AutoUpdate.IsChecked = _s.AutoUpdate;
+        SyncAdminShortcuts();
+        if (App.AdminHotkeys is { } admin)
+        {
+            admin.StateChanged += OnAdminHotkeysChanged;
+            Closed += (_, _) => admin.StateChanged -= OnAdminHotkeysChanged;
+        }
         LoadRecording();
         LoadSharing();
 
@@ -260,6 +266,76 @@ public partial class SettingsWindow : ChromeWindow
         SettingsService.Save(_s);
         if (_s.OutputDirectory != before || _s.RecordingsDirectory != beforeRecordings)
             App.Instance.Controller.NotifySaved(); // refresh the home list
+    }
+
+    // ---------- Admin windows ----------
+
+    private const string AdminShortcutsAbout =
+        "Also catches them in apps running as administrator. Asks for admin to change.";
+
+    private bool _adminBusy;
+
+    private void OnAdminHotkeysChanged()
+    {
+        if (!_adminBusy) SyncAdminShortcuts();
+    }
+
+    private void SyncAdminShortcuts(string? message = null)
+    {
+        if (AdminHotkeys.NotNeeded)
+        {
+            AdminShortcuts.IsChecked = true;
+            AdminShortcuts.IsEnabled = false;
+            AdminShortcutsHint.Text = "Lumina is running as administrator, so its shortcuts already work everywhere.";
+            return;
+        }
+        if (!AdminHotkeys.IsBundled)
+        {
+            AdminShortcuts.IsChecked = false;
+            AdminShortcuts.IsEnabled = false;
+            AdminShortcutsHint.Text = "This build of Lumina doesn't include the helper.";
+            return;
+        }
+        bool needsUpdate = App.AdminHotkeys?.NeedsUpdate == true;
+        AdminShortcuts.IsChecked = AdminHotkeys.IsInstalled && !needsUpdate;
+        AdminShortcuts.IsEnabled = !_adminBusy;
+        AdminShortcutsHint.Text = message ?? (needsUpdate
+            ? "Lumina has a newer helper. Turn this on again to update it (asks for admin once)."
+            : AdminShortcutsAbout);
+    }
+
+    private async void AdminShortcuts_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.AdminHotkeys is not { } admin || _adminBusy) return;
+        bool turnOn = AdminShortcuts.IsChecked == true;
+        _adminBusy = true;
+        AdminShortcuts.IsEnabled = false;
+        AdminShortcutsHint.Text = "Waiting for the admin prompt...";
+        string? message = null;
+        try
+        {
+            if (turnOn)
+            {
+                if (!await admin.InstallAsync())
+                    message = "Not turned on: the admin prompt was declined or setup failed.";
+                else if (!await admin.WaitForConnectionAsync(TimeSpan.FromSeconds(5)))
+                    message = "Set up, but the helper didn't start. Details are in lumina.log.";
+            }
+            else if (!await admin.UninstallAsync())
+            {
+                message = "Still on: the admin prompt was declined or removing the helper failed.";
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Admin window shortcuts");
+            message = "Something went wrong. Details are in lumina.log.";
+        }
+        finally
+        {
+            _adminBusy = false;
+        }
+        SyncAdminShortcuts(message);
     }
 
     // ---------- Sharing ----------

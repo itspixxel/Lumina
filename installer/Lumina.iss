@@ -135,9 +135,16 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Value, DataDir: String;
+  ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
+  begin
     QuitLumina(ExpandConstant('{app}\Lumina.exe'));
+    { "Shortcuts work over admin windows" puts a helper in Program Files and a scheduled task; Lumina removes
+      both (it asks for admin to do it). }
+    if DirExists(ExpandConstant('{commonpf64}\Lumina Hotkey Helper')) and FileExists(ExpandConstant('{app}\Lumina.exe')) then
+      Exec(ExpandConstant('{app}\Lumina.exe'), '--remove-admin-helper', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
 
   if CurUninstallStep = usPostUninstall then
   begin
