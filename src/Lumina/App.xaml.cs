@@ -16,8 +16,10 @@ public partial class App : Application
     private EventWaitHandle? _quitSignal;
     private TrayIcon? _tray;
     private KeyboardHook? _hook;
+    private AdminHotkeys? _adminHotkeys;
 
     public static KeyboardHook? Hook => Instance._hook;
+    public static AdminHotkeys? AdminHotkeys => Instance._adminHotkeys;
     internal static TrayIcon? Tray => Instance._tray;
 
     public static App Instance => (App)Current;
@@ -39,6 +41,12 @@ public partial class App : Application
             // Sent by the installer before it replaces or removes Lumina.exe.
             if (!isFirst) _quitSignal.Set();
             Shutdown();
+            return;
+        }
+        if (e.Args.Contains("--remove-admin-helper"))
+        {
+            // Sent by the uninstaller: take the admin-window helper out of Program Files too.
+            Shutdown(AdminHotkeys.RemoveInstalled() ? 0 : 1);
             return;
         }
         if (CommandChannel.IsCommand(e.Args))
@@ -85,13 +93,12 @@ public partial class App : Application
 
         _tray = new TrayIcon();
         _hook = new KeyboardHook(Dispatcher);
-        _hook.CaptureRequested += mode =>
-        {
-            if (mode == CaptureMode.Record) Recorder.Toggle();
-            else if (!Recorder.IsRecording) Controller.Start(mode);
-        };
+        _adminHotkeys = new AdminHotkeys(Dispatcher);
+        _hook.CaptureRequested += OnShortcut;
+        _adminHotkeys.CaptureRequested += OnShortcut;
         ApplyShortcuts();
         _hook.Start();
+        _adminHotkeys.Start();
         CommandChannel.StartServer(args => RecordCommand.Parse(args) is { } record
             ? Recorder.RecordAsync(record)
             : Recorder.StopScriptedAsync());
@@ -129,12 +136,16 @@ public partial class App : Application
         }
     }
 
+    private void OnShortcut(CaptureMode mode)
+    {
+        if (mode == CaptureMode.Record) Recorder.Toggle();
+        else if (!Recorder.IsRecording) Controller.Start(mode);
+    }
+
     public static void ApplyShortcuts()
     {
-        if (Instance._hook is { } hook)
-        {
-            hook.SetBindings(Settings.Hotkeys!);
-        }
+        Instance._hook?.SetBindings(Settings.Hotkeys!);
+        Instance._adminHotkeys?.SetBindings(Settings.Hotkeys!);
         Instance._tray?.UpdateTooltip();
     }
 
@@ -159,6 +170,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _hook?.Dispose();
+        _adminHotkeys?.Dispose();
         _tray?.Dispose();
         _singleInstance?.Dispose();
         base.OnExit(e);

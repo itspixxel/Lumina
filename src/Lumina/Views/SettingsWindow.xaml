@@ -103,6 +103,21 @@
                             <v:ShortcutEditor />
                         </Border>
                     </StackPanel>
+                    <StackPanel Tag="group">
+                        <TextBlock Text="Admin windows" Style="{StaticResource SettingsGroupTitle}" />
+                        <Border Style="{StaticResource SettingsCard}">
+                            <StackPanel>
+                                <Border Style="{StaticResource SettingsRow}">
+                                    <CheckBox x:Name="AdminShortcuts" Click="AdminShortcuts_Click">
+                                        <StackPanel>
+                                            <TextBlock Text="Shortcuts work over admin windows" Style="{StaticResource SettingsRowTitle}" />
+                                            <TextBlock x:Name="AdminShortcutsHint" Style="{StaticResource SettingsHint}" />
+                                        </StackPanel>
+                                    </CheckBox>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- ============ Capture ============ -->

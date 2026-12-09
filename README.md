@@ -11,6 +11,7 @@ A lightweight, modern screenshot and screen recording tool for Windows - a repla
 ### Capture
 - **Four modes**: Region, Window, Full screen and Freeform (lasso).
 - **Win + Shift + S** opens Lumina instead of Snipping Tool while it's running (toggle in Settings). Print Screen can be used too.
+- **Works over admin windows**: Windows hides key presses in apps running as administrator (Task Manager, admin terminals, Lossless Scaling...) from other apps. Turn on *Shortcuts work over admin windows* in Settings > Shortcuts and a small helper catches Lumina's shortcuts there too (asks for admin once).
 - **Frozen-screen overlay**: the screen is captured up front, so menus and tooltips stay put while you select.
 - **Smart highlighting**: hover a window to capture it in one click; the highlight glides between targets.
 - **Precision tools**: magnifier with pixel grid, coordinates and color under the cursor; arrow-key nudging (Shift = 10px); live size readout.
