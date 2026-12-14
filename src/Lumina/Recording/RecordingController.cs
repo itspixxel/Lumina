@@ -67,7 +67,7 @@ public sealed class RecordingController
                 RestoreWindows();
                 return;
             }
-            await BeginAsync(area, s.RecordingCountdown, s.RecordSystemAudio, s.RecordMicrophone, null);
+            await BeginAsync(area, s.RecordingCountdown, s.RecordSystemAudio, s.RecordMicrophone, s.RecordCursor, null);
         }
         catch (Exception ex)
         {
@@ -86,7 +86,7 @@ public sealed class RecordingController
     /// the saved file's path once the recording stops (after its time is up, on <c>--stop</c>, or from the
     /// toolbar), or fails with a message for the caller instead of showing a dialog.
     /// </summary>
-    public async Task<string> RecordAsync(RecordCommand command)
+    public async Task<string> RecordAsync(CaptureCommand command)
     {
         if (_busy || _recorder != null) throw new CommandException("Lumina is already recording.");
         if (!Ffmpeg.IsAvailable) throw new CommandException("FFmpeg isn't set up yet. Start a recording in Lumina once to download it.");
@@ -99,7 +99,7 @@ public sealed class RecordingController
             await HideOwnWindowsAsync();
             var area = await command.ResolveAsync();
             await BeginAsync(area, command.Countdown ? s.RecordingCountdown : 0,
-                command.SystemAudio && s.RecordSystemAudio, command.Microphone, scripted);
+                command.SystemAudio && s.RecordSystemAudio, command.Microphone, command.Cursor ?? s.RecordCursor, scripted);
         }
         catch (Exception ex)
         {
@@ -146,14 +146,14 @@ public sealed class RecordingController
     }
 
     /// <summary>Counts down, starts the recorder and shows the recording frame and toolbar.</summary>
-    private async Task BeginAsync(RecordArea area, int countdown, bool systemAudio, bool microphone, ScriptedRun? scripted)
+    private async Task BeginAsync(RecordArea area, int countdown, bool systemAudio, bool microphone, bool cursor, ScriptedRun? scripted)
     {
         var s = App.Settings;
         if (countdown > 0) await CountdownWindow.RunAsync(countdown, area.Bounds, "RECORDING IN");
         else await Task.Delay(150); // let the overlay fade out of the first frame
 
         var recorder = new ScreenRecorder(area.Bounds, new RecordingOptions(
-            Math.Clamp(s.RecordingFps, 5, 144), s.RecordCursor,
+            Math.Clamp(s.RecordingFps, 5, 144), cursor,
             systemAudio, s.SystemAudioDevice, microphone, s.MicrophoneDevice, s.HardwareEncoding));
         recorder.Failed += ex => Application.Current.Dispatcher.BeginInvoke(() => OnFailed(recorder, ex));
         await recorder.StartAsync();

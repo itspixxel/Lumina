@@ -17,6 +17,7 @@ A lightweight, modern screenshot and screen recording tool for Windows - a repla
 - **Precision tools**: magnifier with pixel grid, coordinates and color under the cursor; arrow-key nudging (Shift = 10px); live size readout.
 - **Multi-monitor and per-monitor DPI aware.**
 - **Capture delay**: 3/5/10 second countdown from the home window.
+- **Scriptable**: take a screenshot of a window, region or screen from the command line with no clicks and get the file's path back (see [Screenshots and recordings from the command line](#screenshots-and-recordings-from-the-command-line)).
 
 ### After capture
 - Copies to the clipboard and saves to your output folder (both optional).
@@ -44,7 +45,7 @@ A lightweight, modern screenshot and screen recording tool for Windows - a repla
 - **Trim editor** opens when you stop: drag the handles on the filmstrip, then save, save as MP4 or GIF, export a GIF at a chosen width, or copy the file.
 - **Separate sound tracks**: recordings with both system audio and the microphone keep each source on its own track, so the trim editor can mute either one before saving.
 - **Straight to the clipboard**: finished recordings and exported clips are copied as files, ready to paste into a chat or folder (follows the same *Copy to clipboard* setting as screenshots).
-- **Scriptable**: record a window, region or screen from the command line with no clicks and get the file's path back (see [Recording from the command line](#recording-from-the-command-line)).
+- **Scriptable**: record a window, region or screen from the command line with no clicks and get the file's path back (see [Screenshots and recordings from the command line](#screenshots-and-recordings-from-the-command-line)).
 - Uses **FFmpeg**: Lumina downloads it for you on first run (about 115 MB, one click), or point it at your own `ffmpeg.exe` in Settings.
 
 ![The trim editor with a filmstrip timeline and trim handles](docs/screenshots/trim.png)
@@ -119,33 +120,64 @@ Lumina lives in the system tray. Settings are stored in `%AppData%\Lumina` (unin
 | Gallery | Type, or `Ctrl + F` | Search |
 | Gallery | `Esc` | Clear the search, then the filters |
 
-### Recording from the command line
+### Screenshots and recordings from the command line
 
-Scripts and tools can record without the overlay. Running `Lumina.exe --record` hands the request to the running Lumina (or starts one in the background), waits until the clip is saved, prints its full path and exits with `0`.
+Scripts and tools can capture without the overlay. Running `Lumina.exe --screenshot` or `Lumina.exe --record` hands the request to the running Lumina (or starts one in the background), waits until the file is saved, prints its full path and exits with `0`.
 
 ```
+Lumina.exe --screenshot --window "Notepad" --no-editor
+Lumina.exe --screenshot --region 100,100,1280,720 --out C:\shots\login.png --no-editor
 Lumina.exe --record --window "Notepad" --seconds 6 --no-editor
 ```
 
+**What to capture.** Both commands need one of these:
+
 | Option | What it does |
 | --- | --- |
-| `--record` | Start a recording. Needs one of `--window`, `--region` or `--screen`. |
-| `--window "<text>"` | Record the front-most window whose title contains the text (case doesn't matter). It's restored and brought to the front first. |
-| `--region x,y,w,h` | Record this rectangle, in physical screen pixels. |
-| `--screen [n]` | Record the primary screen, or screen `n` counting from the left. |
+| `--window "<text>"` | The front-most window whose title contains the text (case doesn't matter). It's brought to the front first, and restored if it's minimized; a maximized window stays maximized and is never resized. |
+| `--region x,y,w,h` | This rectangle, in physical screen pixels. Together with `--window`, it's measured from the window's top-left corner instead, so the same part of a window is captured wherever the window is. |
+| `--screen [n]` | The primary screen, or screen `n` counting from the left. `--screen all` covers every screen at once. |
+| `--list` | Print the screens and windows you can target (see below), then exit. Takes no other options. |
+
+**Screenshots.** A screenshot is what's on screen at that moment, with no overlay or shutter animation. It's always saved, even when *Save screenshots to the output folder* is off.
+
+| Option | What it does |
+| --- | --- |
+| `--screenshot` | Take a screenshot and save it to your output folder, named and formatted as in your settings. |
+| `--out <path>` | Save to this file instead (`.png` or `.jpg`; missing folders are created and an existing file is replaced). Relative paths start from the current folder. |
+| `--delay N` | Wait `N` seconds first (decimals are fine). Nothing is shown on screen while it waits. |
+| `--no-editor` | Don't show the floating preview or the editor, and don't copy to the clipboard. Without it, your *After capture* settings apply. |
+| `--cursor`, `--no-cursor` | Include or leave out the mouse pointer, whatever the setting says. |
+
+**Recordings.**
+
+| Option | What it does |
+| --- | --- |
+| `--record` | Start a recording, saved to your recordings folder. |
 | `--seconds N` | Stop and save after `N` seconds of recording (decimals are fine). Without it, recording runs until `--stop` or the recording bar's stop button. |
 | `--stop` | Stop a recording started with `--record`. It prints the same path. |
 | `--no-countdown` | Start straight away instead of counting down. |
 | `--no-editor` | Don't open the trim editor or copy the clip to the clipboard. |
 | `--no-audio` | Record without sound. |
 | `--mic` | Include the microphone. Command line recordings leave it off by default; system audio follows your settings. |
+| `--cursor`, `--no-cursor` | Record the mouse pointer or not, whatever the setting says. |
 
-Frame rate, encoder, cursor and output folder come from your settings. On failure Lumina prints `Lumina: <reason>` to stderr and exits with `1` (or `2` when it can't reach a running Lumina, e.g. an older version that doesn't take commands). The last saved path is also written to `%AppData%\Lumina\last-recording.txt`.
+Anything not set on the command line (image format, frame rate, encoder, folders) comes from your settings. On failure Lumina prints `Lumina: <reason>` to stderr and exits with `1` (or `2` when it can't reach a running Lumina, e.g. an older version that doesn't take commands). The last saved paths are also written to `%AppData%\Lumina\last-screenshot.txt` and `%AppData%\Lumina\last-recording.txt`.
+
+`--list` prints one target per line, with tab-separated fields. Screens come first, numbered as `--screen n` counts them, then windows from front to back, in the order `--window` matches them:
+
+```
+screen	1	0,0,1920,1080	primary
+screen	2	1920,0,1920,1080
+screen	all	0,0,3840,1080
+window	1920,0,1920,1032	notepad	notes.txt - Notepad
+window	minimized	firefox	Mozilla Firefox
+```
 
 Lumina is a windowed app, so a shell only waits for it when it reads the output. Bash does that already; in PowerShell, pipe the output:
 
 ```powershell
-$path = (& Lumina.exe --record --window "Notepad" --seconds 6 --no-editor | Out-String).Trim()
+$path = (& Lumina.exe --screenshot --window "Notepad" --no-editor | Out-String).Trim()
 ```
 
 The request travels over a named pipe that only your user account can open, and only from this PC.
