@@ -23,6 +23,7 @@ public sealed class CaptureController
     {
         if (_busy) return;
         _busy = true;
+        PerfTrace.Begin();
         var hidden = new List<Window>();
         CaptureResult? result = null;
         try
@@ -52,6 +53,7 @@ public sealed class CaptureController
 
     private void Handle(CaptureResult result)
     {
+        PerfTrace.Step("handed off");
         var s = App.Settings;
         string? path = null;
         Task? save = null;
@@ -65,6 +67,7 @@ public sealed class CaptureController
                 save = OutputService.SaveAsync(result.Image, path);
                 save.ContinueWith(t =>
                 {
+                    PerfTrace.Step("saved");
                     if (t.IsFaulted) Log.Error(t.Exception!, "Saving capture");
                     else Application.Current.Dispatcher.BeginInvoke(() => Captured?.Invoke());
                 });
@@ -85,6 +88,7 @@ public sealed class CaptureController
     {
         var s = App.Settings;
         var copied = s.CopyToClipboard ? ClipboardService.CopyImageAsync(result.Image) : null;
+        copied?.ContinueWith(_ => PerfTrace.Step("copied"));
 
         if (s.OpenEditorAfterCapture)
             EditorWindow.Open(result.Image, path, save, copied);

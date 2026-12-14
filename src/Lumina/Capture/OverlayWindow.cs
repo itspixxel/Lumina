@@ -22,13 +22,24 @@ using Shapes = System.Windows.Shapes;
 
 namespace Lumina.Capture;
 
-/// <summary>Borderless window covering exactly one monitor, showing the frozen screenshot.</summary>
+/// <summary>
+/// Borderless window covering exactly one monitor, showing the frozen screenshot. Making a full-screen window costs
+/// tens of milliseconds a monitor (its handle and its GPU surface), which used to come between the shortcut and the
+/// frozen screen. So the windows are made ahead of time, one per monitor, and kept between captures: each capture
+/// attaches fresh content to them, and they stay cloaked until that content has been drawn, so the previous capture
+/// never flashes up.
+/// </summary>
 internal sealed class OverlayWindow : Window
 {
-    private readonly CaptureSession _session;
-    private readonly OverlaySurface _surface;
-    private readonly Canvas _fxLayer = new() { IsHitTestVisible = false };
-    private readonly FrameworkElement? _toolbar;
+    private static readonly Dictionary<Int32Rect, OverlayWindow> Pool = new();
+    private static readonly HashSet<OverlayWindow> InUse = new();
+    private static bool _watchingDisplays;
+    private static DispatcherTimer? _rewarm;
+
+    private CaptureSession _session = null!;
+    private OverlaySurface _surface = null!;
+    private Canvas _fxLayer = new() { IsHitTestVisible = false };
+    private FrameworkElement? _toolbar;
     private TextBlock? _hint;
     private readonly Dictionary<CaptureMode, RadioButton> _modeButtons = new();
     // The open device list and the chevron that opened it. A plain popup rather than a ContextMenu: a menu grabs
@@ -36,12 +47,15 @@ internal sealed class OverlayWindow : Window
     private Popup? _audioPopup;
     private Button? _audioArrow;
     private bool _toolbarHere;
+    // Bumped whenever the window is shown or put away, so a pending uncloak from an earlier showing does nothing.
+    private int _showing;
+    // The displays changed while this window was in use; it's closed instead of pooled when the capture ends.
+    private bool _stale;
 
-    public MonitorInfo Monitor { get; }
+    public MonitorInfo Monitor { get; private set; }
 
-    public OverlayWindow(CaptureSession session, MonitorInfo monitor, bool showToolbar)
+    private OverlayWindow(MonitorInfo monitor)
     {
-        _session = session;
         Monitor = monitor;
 
         WindowStyle = WindowStyle.None;
@@ -53,27 +67,16 @@ internal sealed class OverlayWindow : Window
         Cursor = Cursors.Cross;
         UseLayoutRounding = true;
 
-        var image = session.Snapshot.Crop(monitor.Bounds);
-        var background = new Image { Source = image, Stretch = Stretch.Fill };
-        RenderOptions.SetBitmapScalingMode(background, BitmapScalingMode.NearestNeighbor);
-
-        _surface = new OverlaySurface(session, monitor, image);
-        var root = new Grid();
-        root.Children.Add(background);
-        root.Children.Add(_surface);
-        root.Children.Add(_fxLayer);
-        if (showToolbar)
+        SourceInitialized += (_, _) =>
         {
-            _toolbar = BuildToolbar();
-            root.Children.Add(_toolbar);
-            session.ModeChanged += SyncModeButtons;
-        }
-        Content = root;
-
-        SourceInitialized += (_, _) => Place();
+            SetCloaked(true); // stays invisible until there's something to show
+            Place();
+        };
         Loaded += (_, _) => Place();
+        // Keys can still arrive once the capture has let go of the window (the key-up of the Esc that closed it).
         PreviewKeyDown += (_, e) =>
         {
+            if (_session == null) return;
             if (_audioPopup?.IsOpen == true)
             {
                 // Esc closes the device list, not the whole capture.
@@ -92,10 +95,156 @@ internal sealed class OverlayWindow : Window
             // A click elsewhere on the screen only dismisses the list; it doesn't start a selection.
             if (!IsInside(hit, _toolbar)) e.Handled = true;
         };
-        PreviewKeyUp += (_, e) => _session.HandleKeyUp(e);
+        PreviewKeyUp += (_, e) => _session?.HandleKeyUp(e);
         Deactivated += (_, _) => CloseAudioList();
-        Deactivated += (_, _) => Dispatcher.BeginInvoke(_session.CheckFocus, DispatcherPriority.Background);
-        Closed += (_, _) => session.ModeChanged -= SyncModeButtons;
+        Deactivated += (_, _) =>
+        {
+            if (_session != null) Dispatcher.BeginInvoke(_session.CheckFocus, DispatcherPriority.Background);
+        };
+    }
+
+    // ---------- Pool ----------
+
+    /// <summary>The window for <paramref name="monitor"/>: the kept one if there is one, else a new one (cloaked).</summary>
+    public static OverlayWindow Rent(MonitorInfo monitor)
+    {
+        WatchDisplays();
+        if (!Pool.Remove(monitor.Bounds, out var window))
+        {
+            window = new OverlayWindow(monitor);
+            new WindowInteropHelper(window).EnsureHandle();
+        }
+        window.Monitor = monitor; // the same screen, but its work area (taskbar) may have moved
+        InUse.Add(window);
+        return window;
+    }
+
+    /// <summary>
+    /// Makes the windows for the current monitors ahead of time, so even the first capture opens at once.
+    /// Not while a capture is open: showing a window would take the focus, and with it the capture.
+    /// Returns whether it ran.
+    /// </summary>
+    public static bool Prewarm()
+    {
+        if (InUse.Count > 0) return false;
+        foreach (var monitor in MonitorInfo.GetAll())
+        {
+            if (Pool.ContainsKey(monitor.Bounds)) continue;
+            var window = Rent(monitor);
+            // Shown once while cloaked, so its GPU surface exists too, then put away.
+            window.ShowActivated = false;
+            window.Show();
+            window.ShowActivated = true;
+            window.Dispatcher.BeginInvoke(window.Release, DispatcherPriority.ApplicationIdle);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Monitors added, removed, moved or rescaled: windows made for the old layout are thrown away, and new ones
+    /// are made once the displays have settled (a change usually arrives as a burst of events).
+    /// </summary>
+    private static void WatchDisplays()
+    {
+        if (_watchingDisplays) return;
+        _watchingDisplays = true;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            foreach (var window in Pool.Values) window.Close();
+            Pool.Clear();
+            foreach (var window in InUse) window._stale = true;
+            _rewarm ??= new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.ApplicationIdle, (_, _) =>
+            {
+                try { if (Prewarm()) _rewarm!.Stop(); } // otherwise try again once the capture is over
+                catch (Exception ex) { _rewarm!.Stop(); Log.Error(ex, "Preparing the capture overlay"); }
+            }, Application.Current.Dispatcher);
+            _rewarm.Stop();
+            _rewarm.Start();
+        });
+    }
+
+    // ---------- One capture ----------
+
+    /// <summary>Fills the window for a capture: the frozen screen, the selection surface and the toolbar.</summary>
+    public void Attach(CaptureSession session)
+    {
+        _session = session;
+        var image = session.Snapshot.Crop(Monitor.Bounds);
+        var background = new Image { Source = image, Stretch = Stretch.Fill };
+        RenderOptions.SetBitmapScalingMode(background, BitmapScalingMode.NearestNeighbor);
+
+        _surface = new OverlaySurface(session, Monitor, image);
+        _fxLayer = new Canvas { IsHitTestVisible = false };
+        _modeButtons.Clear();
+        _audioPopup = null;
+        _audioArrow = null;
+        var root = new Grid();
+        root.Children.Add(background);
+        root.Children.Add(_surface);
+        root.Children.Add(_fxLayer);
+        _toolbar = BuildToolbar();
+        root.Children.Add(_toolbar);
+        session.ModeChanged += SyncModeButtons;
+        Content = root;
+    }
+
+    /// <summary>
+    /// Shows the window, still cloaked, and uncloaks it once the new content has been drawn.
+    /// <paramref name="shown"/> runs at that moment.
+    /// </summary>
+    public void Reveal(Action? shown = null)
+    {
+        int showing = ++_showing;
+        SetCloaked(true);
+        Show();
+        Place();
+        // Rendering is raised before each frame is drawn; by the second one the first frame with the new content
+        // has gone to the screen.
+        int frames = 0;
+        void Tick(object? sender, EventArgs e)
+        {
+            if (++frames < 2 && showing == _showing) return;
+            CompositionTarget.Rendering -= Tick;
+            if (showing != _showing || !IsVisible) return;
+            SetCloaked(false);
+            shown?.Invoke();
+        }
+        CompositionTarget.Rendering += Tick;
+    }
+
+    /// <summary>Puts the window away for the next capture, letting go of this one's screenshot.</summary>
+    public void Release()
+    {
+        _showing++;
+        if (_session != null) _session.ModeChanged -= SyncModeButtons;
+        CloseAudioList();
+        SetCloaked(true);
+        Hide();
+        Content = null;
+        // Nothing of this capture stays behind in the pool: its session holds the whole screenshot.
+        _session = null!;
+        _surface = null!;
+        _fxLayer = new Canvas { IsHitTestVisible = false };
+        _toolbar = null;
+        _hint = null;
+        _modeButtons.Clear();
+        _audioPopup = null;
+        _audioArrow = null;
+        InUse.Remove(this);
+        if (_stale || Pool.ContainsKey(Monitor.Bounds))
+        {
+            Close();
+            return;
+        }
+        Pool[Monitor.Bounds] = this;
+    }
+
+    private void SetCloaked(bool cloaked)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        int value = cloaked ? 1 : 0;
+        NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DWMWA_CLOAK, ref value, sizeof(int));
     }
 
     /// <summary>Pins the window to the monitor in physical pixels, regardless of DPI.</summary>

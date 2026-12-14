@@ -32,6 +32,8 @@ internal sealed class DesktopDuplication : IDisposable
     private bool _hasImage;
     private long _retryAt;
 
+    public readonly PerfTrace.Timings AcquireTime = new("acquire"), ReadbackTime = new("copy+map"), CopyOutTime = new("memcpy");
+
     /// <summary>The monitor's refresh rate in frames a second; 0 when Windows doesn't say.</summary>
     public double RefreshRate { get; private set; }
 
@@ -43,6 +45,16 @@ internal sealed class DesktopDuplication : IDisposable
         D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport,
             [FeatureLevel.Level_11_1, FeatureLevel.Level_11_0, FeatureLevel.Level_10_1, FeatureLevel.Level_10_0],
             out _device!, out _context!).CheckError();
+        // Most urgent of this process's GPU work (see GpuPriority).
+        try
+        {
+            using var dxgi = _device.QueryInterface<IDXGIDevice>();
+            dxgi.SetGPUThreadPriority(7);
+        }
+        catch (Exception ex)
+        {
+            Log.Info($"GPU thread priority not raised: {ex.Message}");
+        }
     }
 
     /// <summary>A grabber for the monitor that holds all of <paramref name="area"/>; null when there's none.</summary>
@@ -124,6 +136,7 @@ internal sealed class DesktopDuplication : IDisposable
         }
 
         // Take the newest desktop image if there is one; otherwise the last one still stands.
+        AcquireTime.Start();
         var result = _duplication!.AcquireNextFrame(_hasImage ? 0u : 100u, out OutduplFrameInfo info, out IDXGIResource? resource);
         if (result.Success)
         {
@@ -157,8 +170,10 @@ internal sealed class DesktopDuplication : IDisposable
             Close();
             return false;
         }
+        AcquireTime.Stop();
         if (!_hasImage || _desktop == null) return false;
 
+        ReadbackTime.Start();
         int w = source.Width, h = source.Height;
         if (_staging == null || _staging.Description.Width != (uint)w || _staging.Description.Height != (uint)h)
         {
@@ -174,6 +189,8 @@ internal sealed class DesktopDuplication : IDisposable
         _context.CopySubresourceRegion(_staging, 0, 0, 0, 0, _desktop, 0, box);
 
         var map = _context.Map(_staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+        ReadbackTime.Stop();
+        CopyOutTime.Start();
         try
         {
             byte* src = (byte*)map.DataPointer, dst = (byte*)destination;
@@ -184,6 +201,7 @@ internal sealed class DesktopDuplication : IDisposable
         finally
         {
             _context.Unmap(_staging, 0);
+            CopyOutTime.Stop();
         }
         return true;
     }
