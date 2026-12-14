@@ -66,11 +66,13 @@ public sealed class ScreenRecorder
     private AudioCapture? _system, _mic;
     private Exception? _failure;
     private long _frames, _repeats;
+    private IDisposable? _gpu;
     private DesktopDuplication? _grabber;
     /// <summary>The frame rate actually recorded: the one asked for, capped at what the capture can deliver.</summary>
     private int _fps;
     private readonly System.Collections.Concurrent.BlockingCollection<FrameBuffer> _queue = new(2);
     private readonly System.Collections.Concurrent.BlockingCollection<FrameBuffer> _free = new();
+    private readonly PerfTrace.Timings _waitTime = new("wait for buffer"), _grabTime = new("grab"), _writeTime = new("pipe write");
 
     /// <summary>Raised (on a worker thread) if recording breaks, e.g. FFmpeg exits.</summary>
     public event Action<Exception>? Failed;
@@ -170,6 +172,7 @@ public sealed class ScreenRecorder
         if (_options.Microphone) _mic = OpenAudio(AudioFlow.Input, _options.MicDevice, "mic.wav", "Microphone");
 
         timeBeginPeriod(1);
+        _gpu = GpuPriority.Hold();
         _clock.Start();
         _thread = new Thread(CaptureLoop) { IsBackground = true, Name = "Lumina.Recorder", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
@@ -179,10 +182,14 @@ public sealed class ScreenRecorder
     {
         string args = "-hide_banner -loglevel error " +
                       $"-f rawvideo -pix_fmt bgr0 -video_size {_area.Width}x{_area.Height} -framerate {_fps} -i - " +
-                      // The colour conversion runs on the CPU; spread it out so it keeps up at high frame rates.
+                      // The color conversion runs on the CPU; spread it out so it keeps up at high frame rates.
                       $"{Ffmpeg.EncoderArgs(encoder)} -filter_threads 4 {Ffmpeg.Yuv709Args} -g {_fps * 2} -movflags +faststart -y {Ffmpeg.Quote(_videoPath)}";
         var p = Ffmpeg.Start(args, redirectInput: true);
         _ffmpegErrors = p.StandardError.ReadToEndAsync();
+        // A game in front would otherwise starve the encoder (see GpuPriority); FFmpeg also does the color
+        // conversion on the CPU, which a game competes for.
+        _ = GpuPriority.RaiseWhenReadyAsync(p, "FFmpeg");
+        try { p.PriorityClass = ProcessPriorityClass.AboveNormal; } catch (Exception ex) { Log.Error(ex, "FFmpeg priority"); }
         return p;
     }
 
@@ -231,6 +238,7 @@ public sealed class ScreenRecorder
     /// </summary>
     private void CaptureLoop()
     {
+        PerfTrace.NameThread("capture");
         int w = _area.Width, h = _area.Height, fps = _fps;
         IntPtr screenDc = GetDC(IntPtr.Zero);
         var header = new BITMAPINFOHEADER
@@ -270,8 +278,11 @@ public sealed class ScreenRecorder
                     Thread.Sleep(Math.Max(1, (int)(next * 1000) - 1));
                     continue;
                 }
+                _waitTime.Start();
                 if (!_free.TryTake(out var buffer, 50)) continue; // the writer is behind
+                _waitTime.Stop();
 
+                _grabTime.Start();
                 var src = Source;
                 // Desktop Duplication when it has the frame; GDI when the recording frame has moved to another
                 // monitor or duplication is briefly unavailable (display mode change, secure desktop).
@@ -279,6 +290,7 @@ public sealed class ScreenRecorder
                     BitBlt(buffer.Dc, 0, 0, w, h, screenDc, src.X, src.Y, SRCCOPY);
                 if (_options.Cursor) ScreenCapture.DrawCursor(buffer.Dc, src.X, src.Y);
                 GdiFlush();
+                _grabTime.Stop();
 
                 due = (long)(_clock.Elapsed.TotalSeconds * fps) + 1;
                 buffer.Count = (int)Math.Max(1, due - 1 - _frames);
@@ -295,6 +307,8 @@ public sealed class ScreenRecorder
         {
             _queue.CompleteAdding();
             writer.Join();
+            foreach (var t in new[] { _waitTime, _grabTime, _grabber?.AcquireTime, _grabber?.ReadbackTime, _grabber?.CopyOutTime, _writeTime })
+                t?.Report();
             foreach (var b in buffers) FreeBuffer(b);
             ReleaseDC(IntPtr.Zero, screenDc);
             _grabber?.Dispose();
@@ -314,6 +328,7 @@ public sealed class ScreenRecorder
 
     private unsafe void WriteLoop()
     {
+        PerfTrace.NameThread("pipe writer");
         int bytes = _area.Width * _area.Height * 4;
         var input = _ffmpeg!.StandardInput.BaseStream;
         bool broken = false;
@@ -324,7 +339,9 @@ public sealed class ScreenRecorder
                 try
                 {
                     var frame = new ReadOnlySpan<byte>((void*)buffer.Bits, bytes);
+                    _writeTime.Start();
                     for (int i = 0; i < buffer.Count; i++) input.Write(frame);
+                    _writeTime.Stop();
                 }
                 catch (Exception ex)
                 {
@@ -413,6 +430,7 @@ public sealed class ScreenRecorder
         _system?.Stop();
         _mic?.Stop();
         timeEndPeriod(1);
+        _gpu?.Dispose();
     }
 
     private void Cleanup()

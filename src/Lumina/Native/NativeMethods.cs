@@ -17,7 +17,7 @@ internal static class NativeMethods
     /// <summary>Unassigned virtual key used to stop Windows treating a swallowed Win chord as a lone Win press.</summary>
     public const byte VK_DUMMY = 0xE8;
 
-    public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
+    public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAK = 13, DWMWA_CLOAKED = 14;
     public const uint SWP_NOACTIVATE = 0x0010, SWP_NOOWNERZORDER = 0x0200;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public const int CURSOR_SHOWING = 0x1, DI_NORMAL = 0x3;
@@ -126,6 +126,7 @@ internal static class NativeMethods
 
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out RECT value, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
+    [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
 
     public const int SW_RESTORE = 9;
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;

@@ -69,10 +69,16 @@ internal sealed class CaptureSession
 
     public static Task<CaptureResult?> RunAsync(CaptureMode mode, AppSettings settings)
     {
+        PerfTrace.Mark("run");
         string? foreground = WindowFinder.GetForegroundProcessName();
+        PerfTrace.Mark("foreground");
         var snapshot = ScreenCapture.CaptureVirtualScreen(settings.CaptureCursor);
-        var session = new CaptureSession(snapshot, WindowFinder.GetWindows(), MonitorInfo.GetAll(), settings, mode, foreground);
+        PerfTrace.Mark("snapshot");
+        var windows = WindowFinder.GetWindows();
+        PerfTrace.Mark("windows");
+        var session = new CaptureSession(snapshot, windows, MonitorInfo.GetAll(), settings, mode, foreground);
         session.Open();
+        PerfTrace.Mark("shown");
         return session._tcs.Task;
     }
 
@@ -84,16 +90,31 @@ internal sealed class CaptureSession
 
         foreach (var monitor in Monitors)
         {
-            var overlay = new OverlayWindow(this, monitor, showToolbar: true);
+            var overlay = OverlayWindow.Rent(monitor);
+            overlay.Attach(this);
             _overlays.Add(overlay);
-            overlay.Show();
         }
+        var active = _overlays.First(o => o.Monitor == startMonitor);
+        foreach (var overlay in _overlays) overlay.Reveal(overlay == active ? () =>
+        {
+            PerfTrace.FirstFrame();
+            // Windows won't always bring a window in front while it's cloaked, so ask again now that it shows;
+            // without the keyboard, Esc and the mode keys would go to the app underneath.
+            if (!_done) TakeFocus(active);
+            if (PerfTrace.Enabled) Log.Info($"perf focus once shown: overlay in front {IsInFront(active)}");
+        } : null);
 
         UpdateCursor(cursor);
-        var active = _overlays.First(o => o.Monitor == startMonitor);
-        active.Activate();
-        NativeMethods.SetForegroundWindow(new WindowInteropHelper(active).Handle);
-        active.Focus();
+        TakeFocus(active);
+    }
+
+    private static bool IsInFront(Window window) => NativeMethods.GetForegroundWindow() == new WindowInteropHelper(window).Handle;
+
+    private static void TakeFocus(Window window)
+    {
+        window.Activate();
+        WindowFinder.BringToFront(new WindowInteropHelper(window).Handle);
+        window.Focus();
     }
 
     /// <summary>Lets the user pick a region, window or screen to record.</summary>
@@ -286,6 +307,7 @@ internal sealed class CaptureSession
     {
         if (_done) return;
         _done = true;
+        PerfTrace.Commit();
         rect = RectUtil.Intersect(rect, Snapshot.Bounds);
         if (ForRecording)
         {
@@ -331,6 +353,7 @@ internal sealed class CaptureSession
     {
         if (_done) return;
         _done = true;
+        PerfTrace.Commit();
         var rect = RectUtil.Intersect(RectUtil.FromPoints(
             new Point(Lasso.Min(p => p.X), Lasso.Min(p => p.Y)),
             new Point(Lasso.Max(p => p.X) + 1, Lasso.Max(p => p.Y) + 1)), Snapshot.Bounds);
@@ -370,7 +393,8 @@ internal sealed class CaptureSession
 
     private void CloseOverlays()
     {
-        foreach (var overlay in _overlays) overlay.Close();
+        PerfTrace.End();
+        foreach (var overlay in _overlays) overlay.Release();
         _overlays.Clear();
     }
 

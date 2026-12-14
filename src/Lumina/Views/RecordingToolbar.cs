@@ -50,7 +50,11 @@ public abstract class RecordingSurfaceWindow : Window
             Place();
         };
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Place, DispatcherPriority.Loaded);
+        // Drawn over whatever is being recorded, often a game that keeps the GPU busy (see GpuPriority).
+        _gpu = GpuPriority.Hold();
     }
+
+    private readonly IDisposable _gpu;
 
     protected IntPtr Handle => new WindowInteropHelper(this).Handle;
 
@@ -77,6 +81,7 @@ public abstract class RecordingSurfaceWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _closed = true;
+        _gpu.Dispose();
         base.OnClosed(e);
     }
 
@@ -442,21 +447,34 @@ public sealed class RecordingToolbar : RecordingSurfaceWindow
         }
         var period = TimeSpan.FromMilliseconds(1600);
         var spread = new DoubleAnimation(1, 2.6, TimeSpan.FromMilliseconds(1200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-        var spreadLoop = new DoubleAnimationUsingKeyFrames { Duration = period, RepeatBehavior = RepeatBehavior.Forever };
+        var spreadLoop = Steady(new DoubleAnimationUsingKeyFrames { Duration = period, RepeatBehavior = RepeatBehavior.Forever });
         spreadLoop.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         spreadLoop.KeyFrames.Add(new EasingDoubleKeyFrame(2.6, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(1200)), spread.EasingFunction));
-        var fadeLoop = new DoubleAnimationUsingKeyFrames { Duration = period, RepeatBehavior = RepeatBehavior.Forever };
+        var fadeLoop = Steady(new DoubleAnimationUsingKeyFrames { Duration = period, RepeatBehavior = RepeatBehavior.Forever });
         fadeLoop.KeyFrames.Add(new DiscreteDoubleKeyFrame(0.55, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         fadeLoop.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(1200)), new CubicEase { EasingMode = EasingMode.EaseOut }));
         haloScale.BeginAnimation(ScaleTransform.ScaleXProperty, spreadLoop);
         haloScale.BeginAnimation(ScaleTransform.ScaleYProperty, spreadLoop);
         _halo.BeginAnimation(OpacityProperty, fadeLoop);
 
-        var beat = new DoubleAnimationUsingKeyFrames { Duration = period, RepeatBehavior = RepeatBehavior.Forever };
+        var beat = Steady(new DoubleAnimationUsingKeyFrames { Duration = period, RepeatBehavior = RepeatBehavior.Forever });
         beat.KeyFrames.Add(new EasingDoubleKeyFrame(1.18, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(140)), new QuadraticEase { EasingMode = EasingMode.EaseOut }));
         beat.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(520)), new CubicEase { EasingMode = EasingMode.EaseInOut }));
         dotScale.BeginAnimation(ScaleTransform.ScaleXProperty, beat);
         dotScale.BeginAnimation(ScaleTransform.ScaleYProperty, beat);
+    }
+
+    /// <summary>
+    /// Caps an endless animation's frame rate; set it before the animation starts, as a running one keeps its own
+    /// copy. These controls are a layered window that's redrawn and copied back from the GPU on every frame, so left
+    /// alone a soft pulse redraws them at the monitor's full refresh rate (180 times a second on a 180 Hz screen)
+    /// for the whole recording, taking CPU and GPU time the app being recorded (often a game) needs. 60 looks the
+    /// same and halves what the controls cost.
+    /// </summary>
+    private static T Steady<T>(T loop) where T : Timeline
+    {
+        Timeline.SetDesiredFrameRate(loop, 60);
+        return loop;
     }
 
     /// <summary>Swaps an icon with a quick shrink-and-spin out and a springy pop back in.</summary>
@@ -526,12 +544,12 @@ public sealed class RecordingToolbar : RecordingSurfaceWindow
         Slide(_pausedHost, paused);
         // While paused the time slowly blinks, like a stopped clock.
         if (paused)
-            _time.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0.45, TimeSpan.FromMilliseconds(700))
+            _time.BeginAnimation(OpacityProperty, Steady(new DoubleAnimation(1, 0.45, TimeSpan.FromMilliseconds(700))
             {
                 AutoReverse = true,
                 RepeatBehavior = RepeatBehavior.Forever,
                 EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-            });
+            }));
         else
             _time.BeginAnimation(OpacityProperty, Anim(null, 1, 150));
         UpdateTime();

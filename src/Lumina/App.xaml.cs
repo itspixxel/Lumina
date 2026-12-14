@@ -125,6 +125,12 @@ public partial class App : Application
         {
             _ = Ffmpeg.PickEncoderAsync(); // warm up so the first recording starts instantly
         }
+        // The capture overlay's windows are made ahead of time so the first capture opens at once.
+        Dispatcher.BeginInvoke(() =>
+        {
+            try { Capture.OverlayWindow.Prewarm(); }
+            catch (Exception ex) { Log.Error(ex, "Preparing the capture overlay"); }
+        }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         Updater.Start(updated);
         ThumbnailCache.PruneInBackground();
         TextIndexer.Start();

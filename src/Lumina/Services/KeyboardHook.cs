@@ -87,7 +87,8 @@ public sealed class KeyboardHook : IDisposable
             bool down = msg is WM_KEYDOWN or WM_SYSKEYDOWN;
             bool up = msg is WM_KEYUP or WM_SYSKEYUP;
 
-            if ((k.flags & LLKHF_INJECTED) == 0 && (down || up))
+            // Injected keys are ignored, except when timing captures (PerfTrace), which drives the overlay by script.
+            if (((k.flags & LLKHF_INJECTED) == 0 || PerfTrace.Enabled) && (down || up))
             {
                 // The key-up of a key we claimed, even if the modifiers were let go first.
                 if (up && vk == _swallowUp)

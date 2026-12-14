@@ -149,7 +149,12 @@ public sealed class RecordingController
     private async Task BeginAsync(RecordArea area, int countdown, bool systemAudio, bool microphone, bool cursor, ScriptedRun? scripted)
     {
         var s = App.Settings;
-        if (countdown > 0) await CountdownWindow.RunAsync(countdown, area.Bounds, "RECORDING IN");
+        if (countdown > 0)
+        {
+            PerfTrace.WatchFrames("countdown");
+            await CountdownWindow.RunAsync(countdown, area.Bounds, "RECORDING IN");
+            PerfTrace.StopFrames();
+        }
         else await Task.Delay(150); // let the overlay fade out of the first frame
 
         var recorder = new ScreenRecorder(area.Bounds, new RecordingOptions(
@@ -166,6 +171,16 @@ public sealed class RecordingController
         _toolbar = new RecordingToolbar(this, recorder);
         _toolbar.Show();
         _toolbar.Begin();
+        if (PerfTrace.Enabled)
+        {
+            // How smoothly the frame and controls come in, then how they run once they've settled.
+            PerfTrace.WatchFrames("controls coming in");
+            _ = Task.Delay(1500).ContinueWith(_ =>
+            {
+                PerfTrace.StopFrames();
+                if (_recorder == recorder) PerfTrace.WatchFrames("controls settled");
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+        }
         StateChanged?.Invoke();
 
         if (recorder.AudioProblems.Count > 0)
@@ -194,6 +209,7 @@ public sealed class RecordingController
         if (_recorder is not { } recorder || _busy) return;
         _busy = true;
         var scripted = _scripted;
+        PerfTrace.StopFrames();
         _frame?.Dismiss();
         _frame = null;
         _toolbar?.ShowSaving();
