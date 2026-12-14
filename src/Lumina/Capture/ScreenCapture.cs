@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -56,9 +57,11 @@ public static class ScreenCapture
         GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
         GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
 
-    public static ScreenSnapshot CaptureVirtualScreen(bool includeCursor)
+    public static ScreenSnapshot CaptureVirtualScreen(bool includeCursor) => CaptureArea(VirtualScreen, includeCursor);
+
+    /// <summary>Copies one area of the desktop, in physical virtual-desktop pixels, as it is on screen right now.</summary>
+    public static ScreenSnapshot CaptureArea(Int32Rect bounds, bool includeCursor)
     {
-        var bounds = VirtualScreen;
         int w = bounds.Width, h = bounds.Height;
 
         IntPtr screenDc = GetDC(IntPtr.Zero);
@@ -131,6 +134,7 @@ public sealed class WindowInfo
     public Int32Rect Bounds { get; init; }
     public string Title { get; init; } = "";
     public uint ProcessId { get; init; }
+    public bool IsMinimized { get; init; }
     public string? ProcessName => _processName ??= WindowFinder.GetProcessName(ProcessId);
 }
 
@@ -166,9 +170,16 @@ public static class WindowFinder
     /// The front-most top-level window of another process whose title contains <paramref name="text"/>
     /// (ignoring case). Minimized windows count, so they can be restored before recording.
     /// </summary>
-    public static WindowInfo? FindByTitle(string text)
+    public static WindowInfo? FindByTitle(string text) =>
+        GetTitledWindows().FirstOrDefault(w => w.Title.Contains(text, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Visible, titled top-level windows of other processes, front to back, including minimized ones: the
+    /// windows <c>--window</c> can match.
+    /// </summary>
+    public static List<WindowInfo> GetTitledWindows()
     {
-        WindowInfo? found = null;
+        var list = new List<WindowInfo>();
         uint self = (uint)Environment.ProcessId;
         EnumWindows((hwnd, _) =>
         {
@@ -177,19 +188,22 @@ public static class WindowFinder
             GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == self) return true;
             string title = GetTitle(hwnd);
-            if (title.Length == 0 || !title.Contains(text, StringComparison.OrdinalIgnoreCase)) return true;
-            found = new WindowInfo { Handle = hwnd, Bounds = GetBounds(hwnd), Title = title, ProcessId = pid };
-            return false;
+            if (title.Length == 0) return true;
+            list.Add(new WindowInfo { Handle = hwnd, Bounds = GetBounds(hwnd), Title = title, ProcessId = pid, IsMinimized = IsIconic(hwnd) });
+            return true;
         }, IntPtr.Zero);
-        return found;
+        return list;
     }
 
     /// <summary>A window's visible bounds in physical pixels, without the invisible resize border, clipped to the desktop.</summary>
-    public static Int32Rect GetBounds(IntPtr hwnd)
+    public static Int32Rect GetBounds(IntPtr hwnd) => RectUtil.Intersect(GetFrameBounds(hwnd), ScreenCapture.VirtualScreen);
+
+    /// <summary>A window's visible bounds in physical pixels, without the invisible resize border; may reach off screen.</summary>
+    public static Int32Rect GetFrameBounds(IntPtr hwnd)
     {
         if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out RECT r, Marshal.SizeOf<RECT>()) != 0)
             GetWindowRect(hwnd, out r);
-        return RectUtil.Intersect(RectUtil.From(r), ScreenCapture.VirtualScreen);
+        return RectUtil.From(r);
     }
 
     /// <summary>

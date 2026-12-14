@@ -51,7 +51,7 @@ public partial class App : Application
         }
         if (CommandChannel.IsCommand(e.Args))
         {
-            // Scripted recording: hand the command to the running Lumina (starting one if needed) and wait.
+            // Scripted capture or --list: hand the command to the running Lumina (starting one if needed) and wait.
             if (isFirst)
             {
                 _singleInstance.ReleaseMutex();
@@ -99,9 +99,16 @@ public partial class App : Application
         ApplyShortcuts();
         _hook.Start();
         _adminHotkeys.Start();
-        CommandChannel.StartServer(args => RecordCommand.Parse(args) is { } record
-            ? Recorder.RecordAsync(record)
-            : Recorder.StopScriptedAsync());
+        CommandChannel.StartServer(args =>
+        {
+            var command = CaptureCommand.Parse(args);
+            return command.Verb switch
+            {
+                CommandVerb.Record => Recorder.RecordAsync(command),
+                CommandVerb.Stop => Recorder.StopScriptedAsync(),
+                _ => Controller.ScreenshotAsync(command),
+            };
+        });
 
         if (!e.Args.Contains("--background")) ShowHome();
         if (!Settings.SetupShown)
